@@ -1,0 +1,251 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../node_modules/.prisma/client"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+model Tenant {
+  id               String            @id @default(uuid()) @db.Uuid
+  name             String
+  description      String?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime?         @updatedAt
+  departments      Deparment[]
+  employees        Employee[]
+  signFormSessions SignFormSession[]
+  users            User[]
+  emailProvider    EmailProvider?    @relation("TenantEmailProvider") // One-to-one
+  chatSessions     ChatSession[]
+}
+
+model EmailProvider {
+  id          String   @id @default(uuid()) @db.Uuid
+  provider    String
+  email       String
+  appPassword String
+  smtpHost    String
+  smtpPort    Int
+  secure      Boolean
+  createdAt   DateTime @default(now())
+
+  tenantId String @unique @db.Uuid
+  tenant   Tenant @relation("TenantEmailProvider", fields: [tenantId], references: [id], onDelete: Cascade)
+}
+
+model Deparment {
+  id          String     @id @default(uuid()) @db.Uuid
+  name        String
+  description String?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime?  @updatedAt
+  tenantId    String     @db.Uuid
+  tenant      Tenant     @relation(fields: [tenantId], references: [id])
+  employees   Employee[]
+}
+
+model User {
+  id               String        @id @default(uuid()) @db.Uuid
+  username         String        @unique
+  password         String
+  email            String        @unique
+  role             String
+  isVerified       Boolean       @default(false)
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime?     @updatedAt
+  employeeId       String?       @db.Uuid
+  verifiedAt       DateTime?
+  signatureUrl     String?
+  tenantId         String        @db.Uuid
+  totpSecret       String?       // TOTP secret key (encrypted)
+  isTotpEnabled    Boolean       @default(false)
+  totpBackupCodes  String?       // JSON array of backup codes (encrypted)
+  totpEnabledAt    DateTime?     // When TOTP was enabled
+  tenant           Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  userSessions     UserSession[]
+}
+
+model VerificationCode {
+  id        String   @id @default(cuid())
+  email     String
+  code      String
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  used      Boolean  @default(false)
+
+  @@index([email, code])
+}
+
+model UserSession {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @db.Uuid
+  userAgent    String
+  ipAddress    String
+  sessionId    String    @unique
+  createdAt    DateTime  @default(now())
+  lastActiveAt DateTime  @default(now())
+  isActive     Boolean   @default(true)
+  tenantId     String    @db.Uuid
+  expiration   DateTime  @default(now()) @db.Timestamptz(6)
+  deviceName   String?   // Device name (e.g., "MacBook Pro", "iPhone 13")
+  deviceType   String?   // Device type (e.g., "desktop", "mobile", "tablet")
+  browser      String?   // Browser name (e.g., "Chrome", "Safari", "Firefox")
+  os           String?   // Operating system (e.g., "macOS", "Windows", "iOS")
+  location     String?   // Location info (e.g., "San Francisco, CA")
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Employee {
+  id               String            @id @default(uuid()) @db.Uuid
+  name             String
+  email            String?           @unique
+  hiredDate        DateTime?
+  position         String
+  userId           String?           @db.Uuid
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime?         @updatedAt
+  tenantId         String            @db.Uuid
+  departmentId     String?           @db.Uuid
+  employeeStatusId String?           @db.Uuid
+  status           String?           @default("Active")
+  device           Device[]
+  department       Deparment?        @relation(fields: [departmentId], references: [id])
+  employeeStatus   EmployeeStatus?   @relation(fields: [employeeStatusId], references: [id])
+  tenant           Tenant            @relation(fields: [tenantId], references: [id])
+  employeeDevices  EmployeeDevices[]
+}
+
+model EmployeeStatus {
+  id        String     @id @default(uuid()) @db.Uuid
+  status    String
+  createdAt DateTime   @default(now())
+  updatedAt DateTime?  @updatedAt
+  tenantId  String     @db.Uuid
+  employees Employee[]
+}
+
+model Device {
+  id                 String            @id @default(uuid()) @db.Uuid
+  type               String
+  status             String            @default("Available")
+  brand              String            @db.VarChar(255)
+  model              String            @db.VarChar(255)
+  serialNumber       String?           @unique
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime?         @updatedAt
+  tenantId           String            @db.Uuid
+  purchaseDate       String?
+  warrantyExpiryDate String?
+  processor          String?           @db.VarChar(255)
+  ram                String?           @db.VarChar(255)
+  storage            String?           @db.VarChar(255)
+  employeeId         String?           @db.Uuid
+  assignedAt         DateTime?
+  employee           Employee?         @relation(fields: [employeeId], references: [id])
+  employeeDevices    EmployeeDevices[]
+}
+
+model EmployeeDevices {
+  id                 String            @id @default(uuid()) @db.Uuid
+  employeeId         String            @db.Uuid
+  deviceId           String            @db.Uuid
+  assignedAt         DateTime          @default(now())
+  devicePicUrl       String?
+  createdAt          DateTime          @default(now())
+  pdfUrl             String?
+  updatedAt          DateTime?         @updatedAt
+  assignedBy         String            @db.Uuid
+  tenantId           String            @db.Uuid
+  status             String            @default("Pending")
+  isDeleted          Boolean           @default(false)
+  surrenderedBy      String?
+  reasonForSurrender String?
+  surrenderedAt      DateTime?
+  device             Device            @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  employee           Employee          @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  SignFormSession    SignFormSession[]
+}
+
+model SignFormSession {
+  id               String           @id @default(uuid()) @db.Uuid
+  createdAt        DateTime         @default(now())
+  tenantId         String           @db.Uuid
+  employeeDeviceId String?          @db.Uuid
+  formId           String           @db.Uuid
+  signed           Boolean          @default(false)
+  signedAt         DateTime?
+  employeeDevice   EmployeeDevices? @relation(fields: [employeeDeviceId], references: [id], onDelete: Cascade)
+  tenant           Tenant           @relation(fields: [tenantId], references: [id])
+}
+
+model Notification {
+  id         String    @id @default(uuid()) @db.Uuid
+  title      String
+  message    String
+  type       String
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime? @updatedAt
+  tenantId   String    @db.Uuid
+  actionLink String?
+  read       Boolean   @default(false)
+  formId     String?   @db.Uuid
+}
+
+model Invitation {
+  id         String    @id @default(uuid()) @db.Uuid
+  email      String?   @unique
+  code       String    @unique
+  role       String
+  status     String    @default("Pending")
+  expiration DateTime  @default(now()) @db.Timestamptz(6)
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime? @updatedAt
+  tenantId   String    @db.Uuid
+}
+
+model ChatSession {
+  id        String        @id @default(uuid()) @db.Uuid
+  title     String
+  tenantId  String        @db.Uuid
+  tenant    Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime?     @updatedAt
+  messages  ChatMessage[]
+}
+
+model ChatMessage {
+  id                   String      @id @default(uuid()) @db.Uuid
+  sessionId            String      @db.Uuid
+  chatSession          ChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  sender               String      // 'user' | 'assistant'
+  text                 String
+  intent               String?
+  stepperTitle         String?
+  stepsDetail          Json?
+  result               Json?
+  requiresConfirmation Boolean?    @default(false)
+  confirmationStatus   String?     // 'pending' | 'confirmed' | 'cancelled'
+  createdAt            DateTime    @default(now())
+}
+
+/// COMMANDS 
+
+/// prisma db push
+/// prisma db seed
+/// prisma migrate dev --name init
+/// prisma migrate reset
+/// prisma migrate resolve --applied <migration_name>
+/// prisma migrate resolve --rolled-back <migration_name>
+/// prisma migrate status
+/// prisma migrate resolve --applied <migration_name> --rolled-back <migration_name>
+/// prisma migrate resolve --applied <migration_name> --rolled-back <migration_name> --create-only
+/// prisma migrate resolve --applied <migration_name> --rolled-back <migration_name> --create-only --create-only
+/// prisma migrate resolve --applied <migration_name> --rolled-back <migration_name> --create-only --create-only --create-only
+/// prisma migrate resolve --applied <migration_name> --rolled-back <migration_name> --create-only --create-only --create-only --create-only
+/// prisma migrate resolve --applied <migration_name> --rolled-back <migration_name> --create-only --create-only --create-only --create-only --create-only
+/// prisma migrate resolve --applied <migration_name> --rolled-back <migration_name> --create-only --create-only --create-only --create-only --create-only --create-only
+/// prisma migrate resolve --applied <migration_name> --rolled-back <migration_name> --create-only --create-only --create-only --create-only --create-only --create-only --create-only

@@ -1,0 +1,41 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "verbatimModuleSyntax": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "types": ["node"],
+    "jsx": "react-jsx",
+    "jsxImportSource": "hono/jsx",
+    "forceConsistentCasingInFileNames": true,
+    "allowSyntheticDefaultImports": true,
+    "noEmit": true
+  },
+  "experimentalDecorators": true,
+  "include": ["api/**/*", "src/**/*"],
+  "exclude": ["node_modules", "dist"]
+}
+
+
+// {
+//   "compilerOptions": {
+//     "target": "ESNext",
+//     "module": "NodeNext",
+//     "resolveJsonModule": true,
+//     "strict": true,
+//     "verbatimModuleSyntax": true,
+//     "skipLibCheck": true,
+//     "types": [
+//       "node"
+//     ],
+//     "jsx": "react-jsx",
+//     "jsxImportSource": "hono/jsx"
+//   },
+//   "experimentalDecorators": true,
+//   "include": ["api/**/*", "src/routes", "src/index.ts"],
+//   "exclude": ["node_modules"]
+// }

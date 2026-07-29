@@ -1,0 +1,27 @@
+{
+    "openapi": "3.0.0",
+    "info": {
+      "title": "IT Management API",
+      "version": "1.0.0"
+    },
+    "paths": {
+      "/tenant": {
+        "get": {
+          "summary": "Get tenants",
+          "responses": {
+            "200": {
+              "description": "A list of tenants"
+            }
+          }
+        },
+        "post": {
+          "summary": "Create a tenant",
+          "responses": {
+            "201": {
+              "description": "Tenant created"
+            }
+          }
+        }
+      }
+    }
+}

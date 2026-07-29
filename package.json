@@ -1,0 +1,29 @@
+{
+  "name": "openit-suite",
+  "version": "1.0.0",
+  "private": true,
+  "description": "OpenIT Suite - Open-Source Unified Enterprise IT Asset & Infrastructure Management Platform",
+  "workspaces": [
+    "frontend",
+    "backend"
+  ],
+  "scripts": {
+    "dev": "pnpm --parallel --filter \"*\" dev",
+    "dev:frontend": "pnpm --filter openit-suite-frontend dev",
+    "dev:backend": "pnpm --filter openit-suite-backend dev",
+    "build": "pnpm --filter \"*\" build",
+    "lint": "pnpm --filter \"*\" lint"
+  },
+  "keywords": [
+    "openit-suite",
+    "it-management",
+    "asset-tracking",
+    "device-surrender",
+    "nextjs",
+    "hono",
+    "prisma",
+    "ai-assistant"
+  ],
+  "author": "James Casipong",
+  "license": "MIT"
+}
