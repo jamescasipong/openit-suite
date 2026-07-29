@@ -1,6 +1,8 @@
 import prisma from "../../prisma/client.js";
 import { validate as isUUID } from "uuid"; // Import a UUID validation library
-import {Prisma, type Device} from "@prisma/client";
+import PrismaPkg, { type Device } from "@prisma/client";
+const Prisma = (PrismaPkg as any).Prisma || PrismaPkg;
+
 
 export const retrieveDeviceById = async (deviceId: string) => {
   // Validate the deviceId

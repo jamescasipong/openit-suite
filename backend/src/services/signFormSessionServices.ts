@@ -235,22 +235,15 @@ export const signFormSession = async (
       throw new Error("Sign form session not found");
     }
 
-    if (signFormSession.tenantId) {
-      const user = (await prisma.user.findMany({
-        where: { tenantId: signFormSession.tenantId },
-      })) as User[];
-
-      if (!user.some((a) => a.signatureUrl)) {
-        throw new Error("No admin user has a signature created");
+    if (signFormSession.tenantId && !signatureData.adminSignature) {
+      try {
+        const users = (await prisma.user.findMany({
+          where: { tenantId: signFormSession.tenantId },
+        })) as User[];
+        signatureData.adminSignature = users.find((a) => a.signatureUrl)?.signatureUrl || null;
+      } catch (err) {
+        console.warn("Could not fetch tenant admin signature:", err);
       }
-
-      if (!signatureData.adminSignature) {
-        signatureData.adminSignature = user.find((a) => a.signatureUrl)?.signatureUrl || null;
-      }
-    }
-
-    if (!signatureData.adminSignature) {
-      throw new Error("Admin signature is required");
     }
 
     // Generate PDF automatically

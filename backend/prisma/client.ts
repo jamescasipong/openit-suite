@@ -1,7 +1,9 @@
 // src/prisma/client.ts
-import { PrismaClient } from '@prisma/client';
+import PrismaClientPkg from '@prisma/client';
 
+const PrismaClient = (PrismaClientPkg as any).PrismaClient || PrismaClientPkg;
 const prisma = new PrismaClient();
 export default prisma;
+
 
 

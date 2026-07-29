@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { AppSidebar } from "@/components/shared/app-sidebar";
 import { UserNav } from "@/components/shared/user-nav";
 import { Button } from "@/components/ui/button";
+import { Logo } from "@/components/ui/logo";
 import { Menu, PanelLeftOpen } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -33,11 +34,26 @@ export default function AssetManagerLayout({
     });
   };
 
-  // Signature routes bypass sidebar layout
+  // Signature routes bypass sidebar layout but retain top header branding
   const isSignaturePage = pathName.startsWith("/asset-manager/signature");
 
   if (isSignaturePage) {
-    return <div className="min-h-screen bg-background">{children}</div>;
+    return (
+      <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col selection:bg-orange-500/20 light">
+        <header className="h-16 border-b border-slate-200 bg-white px-4 md:px-8 flex items-center justify-between sticky top-0 z-50 shadow-sm">
+          <div className="flex items-center gap-3">
+            <Logo />
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-orange-50 text-orange-700 border border-orange-200">
+              <span className="h-2 w-2 rounded-full bg-orange-500 animate-pulse" />
+              Secure Digital Signature
+            </span>
+          </div>
+        </header>
+        <div className="flex-1 bg-slate-100 text-slate-900">{children}</div>
+      </div>
+    );
   }
 
   return (

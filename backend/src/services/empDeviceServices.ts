@@ -1,6 +1,8 @@
 import prisma from "../../prisma/client.js";
 import { validate as isUUID } from "uuid";
-import { Prisma, type EmployeeDevices, type SignFormSession } from "@prisma/client";
+import PrismaPkg, { type EmployeeDevices, type SignFormSession } from "@prisma/client";
+const Prisma = (PrismaPkg as any).Prisma || PrismaPkg;
+
 import { StorageService } from "./storageService.js";
 
 type CreateDevice = Omit<EmployeeDevices, "id" | "createdAt" | "updatedAt">;

@@ -14,6 +14,7 @@ import {
   BarChart3,
   Building2,
   FileText,
+  Palette,
   UserPlus,
   BookOpen,
   Sparkles,
