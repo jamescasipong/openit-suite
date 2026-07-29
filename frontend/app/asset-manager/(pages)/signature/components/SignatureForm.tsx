@@ -92,16 +92,12 @@ export default function SignatureForm({
         return;
       }
 
-      if (data?.pdfUrl) {
-        setSupabaseUrl(data.pdfUrl);
-        setUploadStatus("success");
-        setSubmitted(true);
-        toast.success("Form signed successfully", {
-          description: "Your accountability form signature has been confirmed.",
-        });
-      } else {
-        setSubmitted(true);
-      }
+      setSupabaseUrl(data?.pdfUrl || null);
+      setUploadStatus("success");
+      setSubmitted(true);
+      toast.success("Form signed successfully", {
+        description: "Your accountability form signature has been confirmed.",
+      });
     } catch (error) {
       console.error("Error during form submission:", error);
       setUploadStatus("error");

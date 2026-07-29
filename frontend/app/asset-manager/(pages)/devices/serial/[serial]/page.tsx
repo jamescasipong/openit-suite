@@ -401,7 +401,7 @@ export default function DeviceBySerialPage({ params }: { params: { serial: strin
                         </div>
                         <div>
                           <h4 className="text-sm font-medium text-muted-foreground">Status</h4>
-                          <p>
+                          <div className="mt-1">
                             <Badge
                               variant={
                                 device.status === "Assigned"
@@ -413,7 +413,7 @@ export default function DeviceBySerialPage({ params }: { params: { serial: strin
                             >
                               {device.status}
                             </Badge>
-                          </p>
+                          </div>
                         </div>
                         <div>
                           <h4 className="text-sm font-medium text-muted-foreground">Purchase Date</h4>

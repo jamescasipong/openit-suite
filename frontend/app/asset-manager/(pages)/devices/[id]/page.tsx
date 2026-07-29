@@ -116,7 +116,7 @@ export default async function DeviceDetailsPage({ params }: DeviceDetailsPagePro
                     <h3 className="text-sm font-medium text-muted-foreground">
                       Status
                     </h3>
-                    <p className="mt-1">
+                    <div className="mt-1">
                       <Badge
                         variant={
                           device.status === "Assigned"
@@ -128,7 +128,7 @@ export default async function DeviceDetailsPage({ params }: DeviceDetailsPagePro
                       >
                         {device.status}
                       </Badge>
-                    </p>
+                    </div>
                   </div>
 
                   <div>
@@ -250,7 +250,7 @@ export default async function DeviceDetailsPage({ params }: DeviceDetailsPagePro
                         <h3 className="text-sm font-medium text-muted-foreground">
                           Form Status
                         </h3>
-                        <p className="mt-1">
+                        <div className="mt-1">
                           <Badge
                             variant={
                               signFormSession?.signed ? "default" : "destructive"
@@ -258,7 +258,7 @@ export default async function DeviceDetailsPage({ params }: DeviceDetailsPagePro
                           >
                             {signFormSession?.signed ? "Signed" : "Pending Signature"}
                           </Badge>
-                        </p>
+                        </div>
                       </div>
 
                       {signFormSession?.signed && pdfUrl && (
