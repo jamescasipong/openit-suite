@@ -76,6 +76,11 @@ export const navItems: NavItem[] = [
     icon: FileText,
   },
   {
+    title: "PDF Designer",
+    href: "/asset-manager/forms/designer",
+    icon: Palette,
+  },
+  {
     title: "Invitations",
     href: "/asset-manager/invitation",
     icon: UserPlus,
