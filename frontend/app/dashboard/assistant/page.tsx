@@ -151,8 +151,15 @@ export default function AIAssistantPage() {
       const response = await apiInstance.get("/ai/sessions");
       if (response.data?.status === "success" && Array.isArray(response.data.sessions)) {
         if (response.data.sessions.length > 0) {
-          setSessions(response.data.sessions);
-          setActiveSessionId((prev) => (response.data.sessions.some((s: any) => s.id === prev) ? prev : response.data.sessions[0].id));
+          const formatted = response.data.sessions.map((s: any) => ({
+            ...s,
+            messages: (s.messages || []).map((m: any) => ({
+              ...m,
+              pendingActionPayload: m.pendingActionPayload || (m.result?.actionType ? m.result : undefined),
+            })),
+          }));
+          setSessions(formatted);
+          setActiveSessionId((prev) => (formatted.some((s: any) => s.id === prev) ? prev : formatted[0].id));
         } else {
           handleCreateNewSession();
         }
@@ -231,9 +238,6 @@ export default function AIAssistantPage() {
     const userText = textToSend.trim();
     setInput("");
 
-    // Check for high-risk / extraordinary intents like deletion
-    const isDestructiveIntent = /delete|remove|purge|drop|retire|wipe/i.test(userText);
-
     const userMsg: Message = {
       id: `user-${Date.now()}`,
       sender: "user",
@@ -257,35 +261,11 @@ export default function AIAssistantPage() {
 
     setIsLoading(true);
 
-    // If request asks for deletion/wipe, trigger confirmation prompt!
-    if (isDestructiveIntent) {
-      setTimeout(() => {
-        const confirmMsg: Message = {
-          id: `ai-${Date.now()}`,
-          sender: "assistant",
-          text: `⚠️ **Action Requires Confirmation**: You requested an extraordinary action: "${userText}".`,
-          intent: "confirmation_required",
-          requiresConfirmation: true,
-          confirmationStatus: "pending",
-          pendingActionPayload: {
-            actionType: "DESTRUCTIVE_EXECUTION",
-            description: userText,
-            params: {}
-          }
-        };
-        setSessions((prev) =>
-          prev.map((s) => (s.id === activeSessionId ? { ...s, messages: [...s.messages, confirmMsg] } : s))
-        );
-        setIsLoading(false);
-      }, 600);
-      return;
-    }
-
     // Standard API Call & Live Stepper Pipeline
     const initialSteps: StepDetail[] = [
       { title: "Verifying Request Intent", subtitle: "NLP Intent Classification Engine", systemTag: "AI GATEWAY", completed: true },
-      { title: "Checking Schema & Rules", subtitle: "Validating against Prisma DB Schema", systemTag: "SCHEMA CHECK", completed: true },
-      { title: "Executing Database Action", subtitle: "Processing atomic operation", systemTag: "POSTGRESQL", completed: true }
+      { title: "Checking Schema & Rules", subtitle: "Validating against Registered Tool Specs", systemTag: "SCHEMA CHECK", completed: true },
+      { title: "Executing Application Action", subtitle: "Processing deterministic tool execution", systemTag: "TOOL ENGINE", completed: true }
     ];
 
     try {
@@ -331,7 +311,10 @@ export default function AIAssistantPage() {
             stepsDetail: finalSteps,
             sql: data.sql,
             result: data.result,
-            intent: data.intent
+            intent: data.intent,
+            requiresConfirmation: data.requiresConfirmation,
+            confirmationStatus: data.requiresConfirmation ? "pending" : undefined,
+            pendingActionPayload: data.pendingActionPayload,
           };
 
           setSessions((prev) =>
@@ -375,7 +358,9 @@ export default function AIAssistantPage() {
     }
   };
 
-  const handleConfirmAction = (msgId: string, confirmed: boolean) => {
+  const handleConfirmAction = async (msgId: string, confirmed: boolean) => {
+    const activeMsg = activeSession.messages.find((m) => m.id === msgId);
+
     setSessions((prev) =>
       prev.map((session) => {
         if (session.id === activeSessionId) {
@@ -387,7 +372,7 @@ export default function AIAssistantPage() {
                   ...msg,
                   confirmationStatus: confirmed ? "confirmed" : "cancelled",
                   text: confirmed
-                    ? `✅ **Action Confirmed & Executed**: ${msg.pendingActionPayload?.description}`
+                    ? `✅ **Action Confirmed & Executing...**`
                     : `❌ **Action Cancelled**: Operation was aborted by user.`
                 };
               }
@@ -400,7 +385,36 @@ export default function AIAssistantPage() {
     );
 
     if (confirmed) {
-      toast.success("Action confirmed and executed successfully!");
+      if (activeMsg?.pendingActionPayload) {
+        try {
+          const res = await apiInstance.post("/ai/confirm-action", {
+            sessionId: activeSessionId,
+            pendingAction: activeMsg.pendingActionPayload,
+          });
+          if (res.data?.status === "success") {
+            toast.success("Action executed successfully!");
+            setSessions((prev) =>
+              prev.map((session) => {
+                if (session.id === activeSessionId) {
+                  return {
+                    ...session,
+                    messages: session.messages.map((msg) =>
+                      msg.id === msgId
+                        ? { ...msg, text: `✅ **Action Executed**: ${res.data.response}` }
+                        : msg
+                    ),
+                  };
+                }
+                return session;
+              })
+            );
+          }
+        } catch (err: any) {
+          toast.error("Failed to execute confirmed action: " + (err.response?.data?.message || err.message));
+        }
+      } else {
+        toast.success("Action confirmed!");
+      }
     } else {
       toast.info("Action cancelled by user.");
     }

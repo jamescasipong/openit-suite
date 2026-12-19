@@ -52,6 +52,7 @@ import emailProviderRoute from "./routes/emailProvider.js";
 import storageRoute from "./routes/storage.js";
 import { deleteFromRedis, getFromRedis, saveToRedis } from "./utils/redisClient.js";
 import aiRoute from "./routes/ai.js";
+import mcpRoute from "./routes/mcp.js";
 
 console.log("CORS_ORIGIN", process.env.CORS_ORIGIN);
 const CORS_ORIGIN = process.env.CORS_ORIGIN as string;
@@ -722,6 +723,9 @@ app.route("/sessions", sessionsRoute);
 
 // AI assistant routes
 app.route("/ai", aiRoute);
+
+// Model Context Protocol (MCP) routes
+app.route("/mcp", mcpRoute);
 
 app.onError((err: unknown, c) => {
   let message = "An error occurred while processing the request.";

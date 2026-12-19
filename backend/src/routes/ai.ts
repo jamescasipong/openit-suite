@@ -3,353 +3,37 @@ import { authMiddleware } from "../middleware/authMiddleware.js";
 import { getUser } from "../utils/userState.js";
 import prisma from "../../prisma/client.js";
 
-// Polyfill BigInt JSON serialization for PostgreSQL COUNT(*) raw queries
-(BigInt.prototype as any).toJSON = function () {
-  return Number(this);
-};
-
-function serializeBigInt(obj: any): any {
-  if (obj === null || obj === undefined) return obj;
-  if (typeof obj === "bigint") return Number(obj);
-  if (Array.isArray(obj)) return obj.map(serializeBigInt);
-  if (typeof obj === "object") {
-    const res: any = {};
-    for (const key of Object.keys(obj)) {
-      res[key] = serializeBigInt(obj[key]);
-    }
-    return res;
-  }
-  return obj;
-}
-
 const aiRoute = new Hono();
 
-interface StepDetail {
-  title: string;
-  subtitle: string;
-  systemTag: string;
+// Utility helper for random invitation code generation
+function generateInvitationCode(): string {
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  let code = "";
+  for (let i = 0; i < 8; i++) {
+    if (i > 0 && i % 4 === 0) code += "-";
+    code += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return code;
 }
 
-// Predefined Functions Registry
-const toolsRegistry: Record<string, {
-  description: string;
-  parameters: Record<string, string>;
-  execute: (params: any, tenantId: string) => Promise<{ result: any; steps: StepDetail[] }>;
-}> = {
-  create_device: {
-    description: "Create a new IT device/hardware asset in the system",
-    parameters: {
-      type: "string (e.g., 'Laptop', 'Desktop', 'Mobile')",
-      brand: "string (e.g., 'Apple', 'Dell', 'HP')",
-      model: "string (e.g., 'MacBook Pro', 'XPS 13')",
-      serialNumber: "string (unique serial number)",
-      processor: "string (optional processor model)",
-      ram: "string (optional RAM e.g., '16GB')",
-      storage: "string (optional storage e.g., '512GB SSD')"
-    },
-    execute: async (params, tenantId) => {
-      let deviceType = params.type || "Desktop";
-      deviceType = deviceType.charAt(0).toUpperCase() + deviceType.slice(1).toLowerCase();
-
-      const created = await prisma.device.create({
-        data: {
-          type: deviceType,
-          brand: params.brand || "Generic",
-          model: params.model || "Generic Model",
-          serialNumber: params.serialNumber || `SN-${Math.random().toString(36).substr(2, 9).toUpperCase()}`,
-          processor: params.processor || null,
-          ram: params.ram || null,
-          storage: params.storage || null,
-          status: "Available",
-          tenantId
-        }
-      });
-
-      return {
-        result: created,
-        steps: [
-          { title: "Verifying Admin Scope", subtitle: "Workspace permissions validated", systemTag: "AUTH VAULT" },
-          { title: "Allocating Hardware Asset", subtitle: `Generated Serial Number ${created.serialNumber}`, systemTag: "ASSET REGISTRY" },
-          { title: "Synchronizing Inventory State", subtitle: "Asset marked as Available in database", systemTag: "PRISMA DB" }
-        ]
-      };
-    }
-  },
-  create_employee: {
-    description: "Create a new employee profile in the tenant space",
-    parameters: {
-      name: "string (full name)",
-      email: "string (optional email)",
-      departmentName: "string (optional department name e.g. 'IT Department' or 'IT')",
-      position: "string (job title/position)"
-    },
-    execute: async (params, tenantId) => {
-      // 1. Safe unique email resolution
-      let emailInput = params.email?.trim();
-      if (!emailInput || emailInput === "") {
-        const nameParts = (params.name || "employee").toLowerCase().trim().split(/\s+/);
-        const baseEmail = nameParts.length > 1
-          ? `${nameParts[0]}.${nameParts[nameParts.length - 1]}`
-          : nameParts[0];
-        const cleanBase = baseEmail.replace(/[^a-z0-9.]/g, "");
-
-        let candidate = `${cleanBase}@company.com`;
-        const existing = await prisma.employee.findUnique({ where: { email: candidate } });
-        if (existing) {
-          const rand = Math.floor(1000 + Math.random() * 9000);
-          candidate = `${cleanBase}${rand}@company.com`;
-        }
-        emailInput = candidate;
-      } else {
-        const existing = await prisma.employee.findUnique({ where: { email: emailInput } });
-        if (existing) {
-          const parts = emailInput.split("@");
-          const rand = Math.floor(1000 + Math.random() * 9000);
-          emailInput = `${parts[0]}_${rand}@${parts[1] || "company.com"}`;
-        }
-      }
-
-      // 2. Department Lookup / Creation
-      let departmentId: string | undefined = undefined;
-      let deptNameStr = "";
-      if (params.departmentName) {
-        const cleanDeptName = params.departmentName.trim();
-        let dept = await prisma.deparment.findFirst({
-          where: {
-            tenantId,
-            name: { equals: cleanDeptName, mode: "insensitive" }
-          }
-        });
-
-        if (!dept) {
-          dept = await prisma.deparment.create({
-            data: {
-              name: cleanDeptName,
-              tenantId
-            }
-          });
-        }
-        departmentId = dept.id;
-        deptNameStr = dept.name;
-      }
-
-      const created = await prisma.employee.create({
-        data: {
-          name: params.name || "Unnamed Employee",
-          email: emailInput,
-          position: params.position || "Staff",
-          departmentId,
-          tenantId
-        },
-        include: {
-          department: true
-        }
-      });
-
-      return {
-        result: created,
-        steps: [
-          { title: "Validating Profile Details", subtitle: `Checked format for ${created.name}`, systemTag: "IDENTITY" },
-          { title: "Provisioning Staff Record", subtitle: `Assigned position '${created.position}'${deptNameStr ? ` in ${deptNameStr}` : ""}`, systemTag: "DIRECTORY" }
-        ]
-      };
-    }
-  },
-  link_device: {
-    description: "Assign or link an available device to an employee",
-    parameters: {
-      employeeId: "string (UUID of the employee)",
-      deviceId: "string (UUID of the device)"
-    },
-    execute: async (params, tenantId) => {
-      const device = await prisma.device.findFirst({
-        where: { id: params.deviceId, tenantId }
-      });
-      if (!device) throw new Error("Device not found or does not belong to this tenant");
-      if (device.status === "Retired") throw new Error("Cannot assign a retired device");
-
-      const employee = await prisma.employee.findFirst({
-        where: { id: params.employeeId, tenantId }
-      });
-      if (!employee) throw new Error("Employee not found or does not belong to this tenant");
-
-      const existing = await prisma.employeeDevices.findFirst({
-        where: {
-          deviceId: params.deviceId,
-          employeeId: params.employeeId,
-          status: "Assigned"
-        }
-      });
-
-      let assignment = existing;
-      if (!existing) {
-        assignment = await prisma.employeeDevices.create({
-          data: {
-            deviceId: params.deviceId,
-            employeeId: params.employeeId,
-            assignedBy: employee.userId || employee.id,
-            tenantId,
-            status: "Assigned"
-          }
-        });
-
-        await prisma.device.update({
-          where: { id: params.deviceId },
-          data: {
-            status: "Assigned",
-            employeeId: params.employeeId,
-            assignedAt: new Date()
-          }
-        });
-      }
-
-      return {
-        result: assignment,
-        steps: [
-          { title: "Locating Hardware Asset", subtitle: `Matched ${device.brand} ${device.model}`, systemTag: "INVENTORY" },
-          { title: "Verifying Employee Profile", subtitle: `Found staff member ${employee.name}`, systemTag: "STAFF DIRECTORY" },
-          { title: "Binding Device Allocation", subtitle: "Updated asset status to Assigned", systemTag: "ASSET MAPPER" }
-        ]
-      };
-    }
-  },
-  get_device_history: {
-    description: "Retrieve assignment history of a device by its serial number or ID",
-    parameters: {
-      serialNumber: "string (serial number of the device)",
-      deviceId: "string (optional device UUID)"
-    },
-    execute: async (params, tenantId) => {
-      const device = await prisma.device.findFirst({
-        where: {
-          OR: [
-            params.deviceId ? { id: params.deviceId } : undefined,
-            params.serialNumber ? { serialNumber: params.serialNumber } : undefined
-          ].filter(Boolean) as any,
-          tenantId
-        },
-        include: {
-          employeeDevices: {
-            include: { employee: true },
-            orderBy: { createdAt: "desc" }
-          }
-        }
-      });
-      if (!device) throw new Error("Device not found");
-
-      return {
-        result: device,
-        steps: [
-          { title: "Querying Audit Logs", subtitle: `Retrieved historical allocations for ${device.serialNumber}`, systemTag: "AUDIT VAULT" },
-          { title: "Formatting Timeline Events", subtitle: `Found ${device.employeeDevices.length} record(s)`, systemTag: "IT AGENT" }
-        ]
-      };
-    }
-  },
-  get_employee_history: {
-    description: "Retrieve assignment history of devices for an employee by name or ID",
-    parameters: {
-      employeeName: "string (name of the employee)",
-      employeeId: "string (optional employee UUID)"
-    },
-    execute: async (params, tenantId) => {
-      const employee = await prisma.employee.findFirst({
-        where: {
-          OR: [
-            params.employeeId ? { id: params.employeeId } : undefined,
-            params.employeeName ? { name: { contains: params.employeeName, mode: "insensitive" } } : undefined
-          ].filter(Boolean) as any,
-          tenantId
-        },
-        include: {
-          employeeDevices: {
-            include: { device: true },
-            orderBy: { createdAt: "desc" }
-          }
-        }
-      });
-      if (!employee) throw new Error("Employee not found");
-
-      return {
-        result: employee,
-        steps: [
-          { title: "Locating Staff Profile", subtitle: `Found employee record for ${employee.name}`, systemTag: "STAFF DIRECTORY" },
-          { title: "Compiling Device Assignments", subtitle: `Retrieved ${employee.employeeDevices.length} linked asset(s)`, systemTag: "ASSET MAPPER" }
-        ]
-      };
-    }
-  },
-  generate_report: {
-    description: "Generate stats/count reports for devices and allocations",
-    parameters: {
-      reportType: "string (e.g. 'device-status', 'department-allocation')"
-    },
-    execute: async (params, tenantId) => {
-      const [devicesCount, employeesCount, statusCounts] = await Promise.all([
-        prisma.device.count({ where: { tenantId } }),
-        prisma.employee.count({ where: { tenantId } }),
-        prisma.device.groupBy({
-          by: ["status"],
-          where: { tenantId },
-          _count: true
-        })
-      ]);
-
-      return {
-        result: { devicesCount, employeesCount, statusCounts },
-        steps: [
-          { title: "Verifying Workspace Credentials", subtitle: "Organization authorization confirmed", systemTag: "SECURITY" },
-          { title: "Auditing Active Inventory", subtitle: `Found ${devicesCount} total hardware assets`, systemTag: "INVENTORY" },
-          { title: "Calculating Department Summary", subtitle: "Status breakdown compiled", systemTag: "REPORTS ENGINE" }
-        ]
-      };
-    }
-  },
-  get_assigned_devices: {
-    description: "Get all devices assigned to an employee by employee name or list assigned devices",
-    parameters: {
-      employeeName: "string (name of the employee)"
-    },
-    execute: async (params, tenantId) => {
-      const nameQuery = params.employeeName || "";
-      const employee = await prisma.employee.findFirst({
-        where: {
-          name: { contains: nameQuery, mode: "insensitive" },
-          tenantId
-        },
-        include: {
-          device: true,
-          employeeDevices: {
-            include: { device: true }
-          }
-        }
-      });
-
-      const devices = employee ? (employee.device && employee.device.length > 0 ? employee.device : employee.employeeDevices.map((ed: any) => ed.device).filter(Boolean)) : [];
-
-      return {
-        result: {
-          employeeName: employee ? employee.name : (nameQuery || "Employee"),
-          assignedDevices: devices
-        },
-        steps: [
-          { title: "Searching Staff Directory", subtitle: `Locating employee profile for ${params.employeeName || 'specified staff'}`, systemTag: "STAFF DIRECTORY" },
-          { title: "Querying Hardware Allocations", subtitle: `Retrieved ${devices.length} assigned device(s)`, systemTag: "ASSET MAPPER" },
-          { title: "Compiling Asset Inventory", subtitle: "Active assignments compiled", systemTag: "INVENTORY" }
-        ]
-      };
-    }
+// Extract JSON safely from LLM output
+function extractJSON(rawText: string): any {
+  let text = String(rawText || "").trim();
+  text = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  if (text.includes("```")) {
+    text = text.replace(/```(?:json)?\n?/g, "").replace(/```/g, "").trim();
   }
-};
+  const jsonMatch = text.match(/\{[\s\S]*\}/);
+  if (jsonMatch) text = jsonMatch[0];
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    console.error("[AI] JSON Parse Failed:", text);
+    return {};
+  }
+}
 
-const dbSchemaPrisma = `
-model Tenant { id String @id @db.Uuid, name String }
-model Deparment { id String @id @db.Uuid, name String, tenantId String @db.Uuid }
-model Employee { id String @id @db.Uuid, name String, email String?, position String, tenantId String @db.Uuid, status String? }
-model Device { id String @id @db.Uuid, type String, status String, brand String, model String, serialNumber String?, tenantId String @db.Uuid }
-model EmployeeDevices { id String @id @db.Uuid, employeeId String @db.Uuid, deviceId String @db.Uuid, assignedAt DateTime, status String }
-`;
-
+// Provider LLM caller (Gemini with Ollama fallback)
 async function callOllama(prompt: string, targetModel?: string): Promise<string> {
   const ollamaHost = process.env.OLLAMA_HOST || "http://localhost:11434";
   let modelToUse = targetModel || process.env.OLLAMA_MODEL;
@@ -363,7 +47,7 @@ async function callOllama(prompt: string, targetModel?: string): Promise<string>
           modelToUse = tagsData.models[0].name;
         }
       }
-    } catch { }
+    } catch {}
     if (!modelToUse || modelToUse === "auto") modelToUse = "llama3.2";
   }
 
@@ -374,8 +58,8 @@ async function callOllama(prompt: string, targetModel?: string): Promise<string>
       model: modelToUse,
       prompt,
       stream: false,
-      format: "json"
-    })
+      format: "json",
+    }),
   });
 
   if (!response.ok) throw new Error(`Ollama HTTP ${response.status}: ${await response.text()}`);
@@ -387,12 +71,10 @@ async function callOllama(prompt: string, targetModel?: string): Promise<string>
 async function callAI(prompt: string, selectedModel?: string): Promise<string> {
   const apiKey = process.env.GEMINI_API_KEY;
 
-  // If user explicitly selected a local Ollama model
   if (selectedModel && !selectedModel.startsWith("gemini") && selectedModel !== "auto") {
     return await callOllama(prompt, selectedModel);
   }
 
-  // If user explicitly selected a specific Gemini model
   if (selectedModel && selectedModel.startsWith("gemini") && apiKey) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${selectedModel}:generateContent?key=${apiKey}`;
     const response = await fetch(url, {
@@ -400,8 +82,8 @@ async function callAI(prompt: string, selectedModel?: string): Promise<string> {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: "application/json" }
-      })
+        generationConfig: { responseMimeType: "application/json" },
+      }),
     });
     if (response.ok) {
       const result = await response.json();
@@ -410,7 +92,6 @@ async function callAI(prompt: string, selectedModel?: string): Promise<string> {
     }
   }
 
-  // Default Auto: 1. Try Cloud Gemini API models first
   if (apiKey) {
     const models = ["gemini-1.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite"];
     for (const model of models) {
@@ -421,8 +102,8 @@ async function callAI(prompt: string, selectedModel?: string): Promise<string> {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { responseMimeType: "application/json" }
-          })
+            generationConfig: { responseMimeType: "application/json" },
+          }),
         });
 
         if (response.ok) {
@@ -430,26 +111,619 @@ async function callAI(prompt: string, selectedModel?: string): Promise<string> {
           const text = result?.candidates?.[0]?.content?.parts?.[0]?.text;
           if (text) return text;
         }
-      } catch {
-        // Try next model in fallback chain
-      }
+      } catch {}
     }
   }
 
-  // 2. Fallback to Local GPU LLM (Ollama)
   try {
     return await callOllama(prompt, selectedModel && selectedModel !== "auto" ? selectedModel : undefined);
   } catch (ollamaErr: any) {
-    throw new Error(`Cloud Gemini quota exhausted and Local Ollama not reachable (${ollamaErr.message}). Install Ollama from https://ollama.com to run models locally on your GPU!`);
+    throw new Error(`Cloud Gemini API key exhausted/invalid and Local Ollama not reachable (${ollamaErr.message}).`);
   }
 }
 
-// GET available models (Cloud + Local Ollama models)
+// ════════════════════════════════════════════════════════════════
+// PRE-DEFINED APP ACTION TOOL REGISTRY
+// ════════════════════════════════════════════════════════════════
+
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  parameters: Record<string, { type: string; required?: boolean; description?: string }>;
+  requiresConfirmation?: boolean;
+  confirmationMessage?: (params: any) => string;
+  execute: (params: any, tenantId: string, userId?: string) => Promise<{ result: any; responseText: string; steps: any[] }>;
+}
+
+export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
+  get_inventory_summary: {
+    name: "get_inventory_summary",
+    description: "Get summary counts of all devices, employees, and asset statuses.",
+    parameters: {},
+    requiresConfirmation: false,
+    execute: async (_params, tenantId) => {
+      const devicesCount = await prisma.device.count({ where: { tenantId } });
+      const employeesCount = await prisma.employee.count({ where: { tenantId } });
+      const statusCounts = await prisma.device.groupBy({
+        by: ["status"],
+        where: { tenantId },
+        _count: true,
+      });
+      return {
+        result: { devicesCount, employeesCount, statusCounts },
+        responseText: `📊 **Inventory Summary**:\n• Total Devices: **${devicesCount}**\n• Active Employees: **${employeesCount}**\n• Status Breakdown: ${statusCounts.map((s) => `${s.status}: ${s._count}`).join(", ")}`,
+        steps: [
+          { title: "Aggregating Inventory Counts", subtitle: "Queried devices and employees", systemTag: "ASSET REGISTRY" },
+        ],
+      };
+    },
+  },
+
+  get_employee_list: {
+    name: "get_employee_list",
+    description: "Search or list employees in the organization.",
+    parameters: {
+      search: { type: "string", required: false, description: "Filter employees by name, position, or email" },
+    },
+    requiresConfirmation: false,
+    execute: async (params, tenantId) => {
+      const search = params.search || "";
+      const employees = await prisma.employee.findMany({
+        where: {
+          tenantId,
+          ...(search
+            ? {
+                OR: [
+                  { name: { contains: search, mode: "insensitive" } },
+                  { email: { contains: search, mode: "insensitive" } },
+                  { position: { contains: search, mode: "insensitive" } },
+                ],
+              }
+            : {}),
+        },
+        include: { department: true, _count: { select: { employeeDevices: true } } },
+        take: 15,
+      });
+      const listText = employees.length > 0
+        ? employees.map((e) => `• **${e.name}** (${e.position || "Staff"}) - ${e.email || "No Email"} [Dept: ${e.department?.name || "Unassigned"}]`).join("\n")
+        : "No matching employees found.";
+
+      return {
+        result: employees,
+        responseText: `📋 **Employee Directory** (${employees.length} records):\n${listText}`,
+        steps: [
+          { title: "Querying Staff Directory", subtitle: `Filtered by search: "${search || 'all'}"`, systemTag: "EMPLOYEE REGISTRY" },
+        ],
+      };
+    },
+  },
+
+  get_device_list: {
+    name: "get_device_list",
+    description: "Search or list devices by status, brand, model, or type.",
+    parameters: {
+      search: { type: "string", required: false, description: "Search by serial number, brand, or model" },
+      status: { type: "string", required: false, description: "Filter by status: Available, Assigned, Maintenance" },
+    },
+    requiresConfirmation: false,
+    execute: async (params, tenantId) => {
+      const search = params.search || "";
+      const status = params.status;
+
+      const devices = await prisma.device.findMany({
+        where: {
+          tenantId,
+          ...(status ? { status: { equals: status, mode: "insensitive" } } : {}),
+          ...(search
+            ? {
+                OR: [
+                  { serialNumber: { contains: search, mode: "insensitive" } },
+                  { brand: { contains: search, mode: "insensitive" } },
+                  { model: { contains: search, mode: "insensitive" } },
+                  { type: { contains: search, mode: "insensitive" } },
+                ],
+              }
+            : {}),
+        },
+        include: { employee: true },
+        take: 15,
+      });
+
+      const text = devices.length > 0
+        ? devices.map((d) => `• **${d.brand} ${d.model || d.type}** (S/N: \`${d.serialNumber || 'N/A'}\`) - Status: **${d.status}** ${d.employee ? `[Assigned to ${d.employee.name}]` : ""}`).join("\n")
+        : "No matching devices found.";
+
+      return {
+        result: devices,
+        responseText: `💻 **IT Asset Directory** (${devices.length} records):\n${text}`,
+        steps: [
+          { title: "Querying Asset Inventory", subtitle: `Found ${devices.length} matching device(s)`, systemTag: "DEVICE REGISTRY" },
+        ],
+      };
+    },
+  },
+
+  create_employee: {
+    name: "create_employee",
+    description: "Create a new employee profile in the system.",
+    parameters: {
+      name: { type: "string", required: true, description: "Employee's full name" },
+      email: { type: "string", required: false, description: "Employee's work email address" },
+      position: { type: "string", required: false, description: "Job title or position" },
+      departmentName: { type: "string", required: false, description: "Department name to assign" },
+    },
+    requiresConfirmation: false,
+    execute: async (params, tenantId) => {
+      let departmentId: string | undefined = undefined;
+
+      if (params.departmentName) {
+        let dept = await prisma.deparment.findFirst({
+          where: { name: { contains: params.departmentName, mode: "insensitive" }, tenantId },
+        });
+        if (!dept) {
+          dept = await prisma.deparment.create({
+            data: { name: params.departmentName, tenantId },
+          });
+        }
+        departmentId = dept.id;
+      }
+
+      const employee = await prisma.employee.create({
+        data: {
+          name: params.name,
+          email: params.email || null,
+          position: params.position || "Staff",
+          status: "Active",
+          departmentId,
+          tenantId,
+        },
+      });
+
+      return {
+        result: employee,
+        responseText: `✅ **Employee Created**: Registered **${employee.name}** (${employee.position}) in the employee directory.`,
+        steps: [
+          { title: "Validating Employee Details", subtitle: `Name: ${employee.name}`, systemTag: "VALIDATION" },
+          { title: "Inserting Employee Record", subtitle: "Stored in PostgreSQL database", systemTag: "PRISMA DB" },
+        ],
+      };
+    },
+  },
+
+  update_employee: {
+    name: "update_employee",
+    description: "Update an existing employee's details (position, email, department, status).",
+    parameters: {
+      employeeName: { type: "string", required: true, description: "Full name or email of employee to update" },
+      position: { type: "string", required: false, description: "New job position" },
+      email: { type: "string", required: false, description: "New email address" },
+      departmentName: { type: "string", required: false, description: "New department name" },
+      status: { type: "string", required: false, description: "Status: Active, Inactive, OnLeave" },
+    },
+    requiresConfirmation: false,
+    execute: async (params, tenantId) => {
+      const emp = await prisma.employee.findFirst({
+        where: {
+          tenantId,
+          OR: [
+            { name: { contains: params.employeeName, mode: "insensitive" } },
+            { email: { contains: params.employeeName, mode: "insensitive" } },
+          ],
+        },
+      });
+
+      if (!emp) {
+        throw new Error(`Could not find employee matching "${params.employeeName}".`);
+      }
+
+      let departmentId = emp.departmentId;
+      if (params.departmentName) {
+        let dept = await prisma.deparment.findFirst({
+          where: { name: { contains: params.departmentName, mode: "insensitive" }, tenantId },
+        });
+        if (!dept) {
+          dept = await prisma.deparment.create({ data: { name: params.departmentName, tenantId } });
+        }
+        departmentId = dept.id;
+      }
+
+      const updated = await prisma.employee.update({
+        where: { id: emp.id },
+        data: {
+          ...(params.position ? { position: params.position } : {}),
+          ...(params.email ? { email: params.email } : {}),
+          ...(params.status ? { status: params.status } : {}),
+          ...(departmentId ? { departmentId } : {}),
+        },
+      });
+
+      return {
+        result: updated,
+        responseText: `✏️ **Employee Updated**: Updated records for **${updated.name}** (${updated.position}).`,
+        steps: [
+          { title: "Fetching Employee Record", subtitle: `Found employee ID: ${emp.id}`, systemTag: "PRISMA DB" },
+          { title: "Applying Updates", subtitle: "Fields updated cleanly", systemTag: "EMPLOYEE REGISTRY" },
+        ],
+      };
+    },
+  },
+
+  delete_employee: {
+    name: "delete_employee",
+    description: "Delete or deactivate an employee from the system.",
+    parameters: {
+      employeeName: { type: "string", required: true, description: "Full name or email of employee to remove" },
+    },
+    requiresConfirmation: true,
+    confirmationMessage: (params) => `Are you sure you want to permanently remove employee "${params.employeeName}"?`,
+    execute: async (params, tenantId) => {
+      const emp = await prisma.employee.findFirst({
+        where: {
+          tenantId,
+          OR: [
+            { name: { contains: params.employeeName, mode: "insensitive" } },
+            { email: { contains: params.employeeName, mode: "insensitive" } },
+          ],
+        },
+      });
+
+      if (!emp) throw new Error(`Could not find employee matching "${params.employeeName}".`);
+
+      await prisma.employee.delete({ where: { id: emp.id } });
+
+      return {
+        result: { deletedId: emp.id, name: emp.name },
+        responseText: `🗑️ **Employee Deleted**: Removed **${emp.name}** from the organization directory.`,
+        steps: [
+          { title: "Locating Target Employee", subtitle: `Employee ID: ${emp.id}`, systemTag: "LOOKUP" },
+          { title: "Executing Cascade Delete", subtitle: "Removed employee record", systemTag: "PRISMA DB" },
+        ],
+      };
+    },
+  },
+
+  create_device: {
+    name: "create_device",
+    description: "Add a new IT asset or device to inventory.",
+    parameters: {
+      type: { type: "string", required: true, description: "Device type (Laptop, Desktop, Tablet, Monitor, Phone)" },
+      brand: { type: "string", required: true, description: "Brand / Manufacturer (Dell, Apple, Lenovo, HP)" },
+      model: { type: "string", required: true, description: "Model name or number" },
+      serialNumber: { type: "string", required: true, description: "Unique hardware serial number" },
+      processor: { type: "string", required: false, description: "Processor specification" },
+      ram: { type: "string", required: false, description: "RAM specification" },
+      storage: { type: "string", required: false, description: "Storage specification" },
+    },
+    requiresConfirmation: false,
+    execute: async (params, tenantId) => {
+      const device = await prisma.device.create({
+        data: {
+          type: params.type,
+          brand: params.brand,
+          model: params.model,
+          serialNumber: params.serialNumber,
+          processor: params.processor || null,
+          ram: params.ram || null,
+          storage: params.storage || null,
+          status: "Available",
+          tenantId,
+        },
+      });
+
+      return {
+        result: device,
+        responseText: `✅ **Asset Registered**: Added **${device.brand} ${device.model}** (S/N: \`${device.serialNumber}\`) to Available inventory.`,
+        steps: [
+          { title: "Validating Asset Serial", subtitle: `Serial: ${device.serialNumber}`, systemTag: "SERIAL CHECK" },
+          { title: "Saving Asset Record", subtitle: "Stored in Device Inventory", systemTag: "PRISMA DB" },
+        ],
+      };
+    },
+  },
+
+  update_device: {
+    name: "update_device",
+    description: "Update specifications or status of an existing device.",
+    parameters: {
+      serialNumber: { type: "string", required: true, description: "Serial number of the device to update" },
+      status: { type: "string", required: false, description: "Status: Available, Assigned, Maintenance, Retired" },
+      processor: { type: "string", required: false, description: "Updated processor" },
+      ram: { type: "string", required: false, description: "Updated RAM" },
+      storage: { type: "string", required: false, description: "Updated storage" },
+    },
+    requiresConfirmation: false,
+    execute: async (params, tenantId) => {
+      const device = await prisma.device.findFirst({
+        where: { serialNumber: { contains: params.serialNumber, mode: "insensitive" }, tenantId },
+      });
+
+      if (!device) throw new Error(`Could not find device with serial number matching "${params.serialNumber}".`);
+
+      const updated = await prisma.device.update({
+        where: { id: device.id },
+        data: {
+          ...(params.status ? { status: params.status } : {}),
+          ...(params.processor ? { processor: params.processor } : {}),
+          ...(params.ram ? { ram: params.ram } : {}),
+          ...(params.storage ? { storage: params.storage } : {}),
+        },
+      });
+
+      return {
+        result: updated,
+        responseText: `✏️ **Asset Updated**: Updated specifications/status for **${updated.brand} ${updated.model}** (S/N: \`${updated.serialNumber}\`).`,
+        steps: [
+          { title: "Finding Device Record", subtitle: `S/N: ${device.serialNumber}`, systemTag: "ASSET REGISTRY" },
+          { title: "Persisting Hardware Updates", subtitle: "Database updated", systemTag: "PRISMA DB" },
+        ],
+      };
+    },
+  },
+
+  delete_device: {
+    name: "delete_device",
+    description: "Delete an IT asset from inventory.",
+    parameters: {
+      serialNumber: { type: "string", required: true, description: "Serial number of device to remove" },
+    },
+    requiresConfirmation: true,
+    confirmationMessage: (params) => `Are you sure you want to permanently delete device S/N "${params.serialNumber}"?`,
+    execute: async (params, tenantId) => {
+      const device = await prisma.device.findFirst({
+        where: { serialNumber: { contains: params.serialNumber, mode: "insensitive" }, tenantId },
+      });
+
+      if (!device) throw new Error(`Could not find device matching serial number "${params.serialNumber}".`);
+
+      await prisma.device.delete({ where: { id: device.id } });
+
+      return {
+        result: { deletedId: device.id, serialNumber: device.serialNumber },
+        responseText: `🗑️ **Asset Deleted**: Removed device S/N \`${device.serialNumber}\` from inventory.`,
+        steps: [
+          { title: "Locating Device Record", subtitle: `Target S/N: ${device.serialNumber}`, systemTag: "ASSET REGISTRY" },
+          { title: "Executing Asset Deletion", subtitle: "Deleted from database", systemTag: "PRISMA DB" },
+        ],
+      };
+    },
+  },
+
+  assign_device_to_employee: {
+    name: "assign_device_to_employee",
+    description: "Assign an available device to an employee and create an accountability signature session.",
+    parameters: {
+      employeeName: { type: "string", required: true, description: "Full name or email of target employee" },
+      serialNumber: { type: "string", required: true, description: "Serial number of device to assign" },
+    },
+    requiresConfirmation: false,
+    execute: async (params, tenantId) => {
+      const empName = params.employeeName;
+      const devSerial = params.serialNumber;
+
+      const employee = await prisma.employee.findFirst({
+        where: {
+          tenantId,
+          OR: [
+            { name: { contains: empName, mode: "insensitive" } },
+            { email: { contains: empName, mode: "insensitive" } },
+          ],
+        },
+      });
+      if (!employee) throw new Error(`Could not find employee matching "${empName}".`);
+
+      const device = await prisma.device.findFirst({
+        where: {
+          tenantId,
+          OR: [
+            { serialNumber: { contains: devSerial, mode: "insensitive" } },
+            { type: { contains: devSerial, mode: "insensitive" } },
+          ],
+        },
+      });
+      if (!device) throw new Error(`Could not find device matching serial number "${devSerial}".`);
+
+      const empDevice = await prisma.employeeDevices.create({
+        data: {
+          employeeId: employee.id,
+          deviceId: device.id,
+          assignedBy: employee.id,
+          tenantId,
+          status: "Assigned",
+        },
+      });
+
+      await prisma.device.update({
+        where: { id: device.id },
+        data: { status: "Assigned", employeeId: employee.id, assignedAt: new Date() },
+      });
+
+      const signSession = await prisma.signFormSession.create({
+        data: {
+          employeeDeviceId: empDevice.id,
+          tenantId,
+          signed: false,
+        },
+      });
+
+      return {
+        result: { empDevice, device, employee, signSessionId: signSession.id },
+        responseText: `🔗 **Device Assigned**: Successfully assigned **${device.brand} ${device.model || device.type}** (S/N: \`${device.serialNumber}\`) to **${employee.name}**.\n\n✍️ **Accountability Signature Form Session Created**: \`/asset-manager/signature/${signSession.id}\``,
+        steps: [
+          { title: "Verifying Employee & Device", subtitle: `Employee: ${employee.name} | S/N: ${device.serialNumber}`, systemTag: "LOOKUP" },
+          { title: "Linking Hardware Asset", subtitle: "Status set to Assigned", systemTag: "PRISMA DB" },
+          { title: "Generating Signature Session", subtitle: `Session ID: ${signSession.id}`, systemTag: "FORM SERVICE" },
+        ],
+      };
+    },
+  },
+
+  surrender_device: {
+    name: "surrender_device",
+    description: "Record the surrender or return of an assigned device back to inventory.",
+    parameters: {
+      serialNumber: { type: "string", required: true, description: "Serial number of device being returned" },
+      reason: { type: "string", required: false, description: "Reason for surrender (e.g. Employee offboarded, Hardware upgrade)" },
+    },
+    requiresConfirmation: true,
+    confirmationMessage: (params) => `Are you sure you want to surrender device S/N "${params.serialNumber}" back to inventory?`,
+    execute: async (params, tenantId) => {
+      const device = await prisma.device.findFirst({
+        where: { serialNumber: { contains: params.serialNumber, mode: "insensitive" }, tenantId },
+        include: { employee: true },
+      });
+
+      if (!device) throw new Error(`Could not find device with serial number matching "${params.serialNumber}".`);
+
+      await prisma.device.update({
+        where: { id: device.id },
+        data: { status: "Available", employeeId: null },
+      });
+
+      await prisma.employeeDevices.updateMany({
+        where: { deviceId: device.id, tenantId },
+        data: {
+          status: "Surrendered",
+          isDeleted: true,
+          reasonForSurrender: params.reason || "Returned to inventory",
+        },
+      });
+
+      return {
+        result: { deviceId: device.id, serialNumber: device.serialNumber },
+        responseText: `🔄 **Device Surrendered**: **${device.brand} ${device.model}** (S/N: \`${device.serialNumber}\`) has been returned to Available inventory.`,
+        steps: [
+          { title: "Updating Device Status", subtitle: "Set status to Available", systemTag: "PRISMA DB" },
+          { title: "Closing Assignment Record", subtitle: "Logged surrender reason", systemTag: "ASSIGNMENT" },
+        ],
+      };
+    },
+  },
+
+  create_invitation: {
+    name: "create_invitation",
+    description: "Generate a new tenant invitation code for user registration.",
+    parameters: {
+      email: { type: "string", required: true, description: "Email address of invitee" },
+      role: { type: "string", required: false, description: "Role: ADMIN, USER, MANAGER" },
+    },
+    requiresConfirmation: false,
+    execute: async (params, tenantId) => {
+      const code = generateInvitationCode();
+      const expiration = new Date();
+      expiration.setDate(expiration.getDate() + 7);
+
+      const invite = await prisma.invitation.create({
+        data: {
+          email: params.email,
+          code,
+          role: params.role || "USER",
+          tenantId,
+          status: "Pending",
+          expiration,
+        },
+      });
+
+      return {
+        result: invite,
+        responseText: `✉️ **Invitation Created**: Generated invitation code for **${invite.email}**.\n• Code: \`${invite.code}\`\n• Role: **${invite.role}**\n• Valid for 7 days.`,
+        steps: [
+          { title: "Generating Security Token", subtitle: `Code: ${invite.code}`, systemTag: "INVITE ENGINE" },
+          { title: "Saving Invitation Record", subtitle: "Stored in Database", systemTag: "PRISMA DB" },
+        ],
+      };
+    },
+  },
+
+  create_department: {
+    name: "create_department",
+    description: "Create a new department in the organization.",
+    parameters: {
+      name: { type: "string", required: true, description: "Department name (e.g. Engineering, HR, Finance)" },
+      description: { type: "string", required: false, description: "Short department description" },
+    },
+    requiresConfirmation: false,
+    execute: async (params, tenantId) => {
+      const dept = await prisma.deparment.create({
+        data: {
+          name: params.name,
+          description: params.description || null,
+          tenantId,
+        },
+      });
+
+      return {
+        result: dept,
+        responseText: `🏢 **Department Created**: Added department **"${dept.name}"** to organization structure.`,
+        steps: [
+          { title: "Creating Department Record", subtitle: `Name: ${dept.name}`, systemTag: "DEPT SERVICE" },
+        ],
+      };
+    },
+  },
+
+  get_device_history: {
+    name: "get_device_history",
+    description: "Fetch assignment and audit history of a specific device by serial number.",
+    parameters: {
+      serialNumber: { type: "string", required: true, description: "Device serial number" },
+    },
+    requiresConfirmation: false,
+    execute: async (params, tenantId) => {
+      const device = await prisma.device.findFirst({
+        where: { serialNumber: { contains: params.serialNumber, mode: "insensitive" }, tenantId },
+        include: {
+          employee: true,
+          employeeDevices: {
+            include: { employee: true },
+            orderBy: { createdAt: "desc" },
+          },
+        },
+      });
+
+      if (!device) throw new Error(`Device with serial number "${params.serialNumber}" not found.`);
+
+      return {
+        result: device,
+        responseText: `📜 **Device Audit History** for **${device.brand} ${device.model}** (S/N: \`${device.serialNumber}\`):\n• Current Status: **${device.status}**\n• Assigned Logs: ${device.employeeDevices.length} record(s).`,
+        steps: [
+          { title: "Retrieving Asset Logs", subtitle: `Found ${device.employeeDevices.length} history log(s)`, systemTag: "AUDIT LOGS" },
+        ],
+      };
+    },
+  },
+
+  generate_report: {
+    name: "generate_report",
+    description: "Generate executive summary report of IT infrastructure.",
+    parameters: {},
+    requiresConfirmation: false,
+    execute: async (_params, tenantId) => {
+      const devicesCount = await prisma.device.count({ where: { tenantId } });
+      const employeesCount = await prisma.employee.count({ where: { tenantId } });
+      const assignedCount = await prisma.device.count({ where: { tenantId, status: "Assigned" } });
+      const availableCount = await prisma.device.count({ where: { tenantId, status: "Available" } });
+
+      return {
+        result: { devicesCount, employeesCount, assignedCount, availableCount },
+        responseText: `📈 **Executive IT Infrastructure Report**:\n• Total Assets Managed: **${devicesCount}**\n• Total Employees: **${employeesCount}**\n• Currently Assigned: **${assignedCount}**\n• Available in Stock: **${availableCount}**`,
+        steps: [
+          { title: "Generating Infrastructure Metrics", subtitle: "Report metrics compiled", systemTag: "REPORT ENGINE" },
+        ],
+      };
+    },
+  },
+};
+
+// ════════════════════════════════════════════════════════════════
+// ROUTE ENDPOINTS
+// ════════════════════════════════════════════════════════════════
+
+// GET available models
 aiRoute.get("/models", authMiddleware, async (c: any) => {
   const cloudModels = [
     { id: "auto", name: "⚡ Auto (Gemini Cloud + Local Fallback)", provider: "Auto" },
     { id: "gemini-1.5-flash", name: "☁️ Google Gemini 1.5 Flash", provider: "Google Cloud" },
-    { id: "gemini-2.0-flash", name: "☁️ Google Gemini 2.0 Flash", provider: "Google Cloud" }
+    { id: "gemini-2.0-flash", name: "☁️ Google Gemini 2.0 Flash", provider: "Google Cloud" },
   ];
 
   let localModels: Array<{ id: string; name: string; provider: string }> = [];
@@ -463,46 +737,35 @@ aiRoute.get("/models", authMiddleware, async (c: any) => {
         localModels = data.models.map((m: any) => ({
           id: m.name,
           name: `💻 Local GPU: ${m.name}`,
-          provider: "Local GPU (Ollama)"
+          provider: "Local GPU (Ollama)",
         }));
       }
     }
-  } catch { }
+  } catch {}
 
   if (localModels.length === 0) {
     localModels = [
       { id: "qwen2.5-coder:7b", name: "💻 Local GPU: qwen2.5-coder (7B)", provider: "Local GPU" },
-      { id: "qwen2.5-coder:3b", name: "💻 Local GPU: qwen2.5-coder (3B)", provider: "Local GPU" },
-      { id: "qwen2.5-coder:1.5b", name: "💻 Local GPU: qwen2.5-coder (1.5B)", provider: "Local GPU" },
-      { id: "deepseek-r1:8b", name: "💻 Local GPU: deepseek-r1 (8B)", provider: "Local GPU" },
       { id: "llama3.2", name: "💻 Local GPU: llama3.2 (3B)", provider: "Local GPU" },
-      { id: "mistral", name: "💻 Local GPU: mistral (7B)", provider: "Local GPU" }
+      { id: "mistral", name: "💻 Local GPU: mistral (7B)", provider: "Local GPU" },
     ];
   }
 
-  return c.json({
-    status: "success",
-    models: [...cloudModels, ...localModels]
-  });
+  return c.json({ status: "success", models: [...cloudModels, ...localModels] });
 });
 
-// GET all sessions for current tenant
+// GET sessions
 aiRoute.get("/sessions", authMiddleware, async (c: any) => {
   const { tenantId } = getUser(c);
   const sessions = await prisma.chatSession.findMany({
     where: { tenantId },
-    include: {
-      messages: {
-        orderBy: { createdAt: "asc" }
-      }
-    },
-    orderBy: { createdAt: "desc" }
+    include: { messages: { orderBy: { createdAt: "asc" } } },
+    orderBy: { createdAt: "desc" },
   });
-
   return c.json({ status: "success", sessions });
 });
 
-// POST new session
+// POST session
 aiRoute.post("/sessions", authMiddleware, async (c: any) => {
   const { tenantId } = getUser(c);
   const body = await c.req.json().catch(() => ({}));
@@ -514,12 +777,12 @@ aiRoute.post("/sessions", authMiddleware, async (c: any) => {
       messages: {
         create: {
           sender: "assistant",
-          text: "How can I assist you with your IT infrastructure today?",
-          intent: "general"
-        }
-      }
+          text: "Hello! I am your IT AI Agent. How can I assist with your IT asset management today?",
+          intent: "general",
+        },
+      },
     },
-    include: { messages: true }
+    include: { messages: true },
   });
 
   return c.json({ status: "success", session });
@@ -529,361 +792,202 @@ aiRoute.post("/sessions", authMiddleware, async (c: any) => {
 aiRoute.delete("/sessions/:id", authMiddleware, async (c: any) => {
   const { tenantId } = getUser(c);
   const id = c.req.param("id");
-  await prisma.chatSession.deleteMany({
-    where: { id, tenantId }
-  });
+  await prisma.chatSession.deleteMany({ where: { id, tenantId } });
   return c.json({ status: "success" });
 });
 
-// POST main chat route
+// POST /chat - Main Tool Routing Handler
 aiRoute.post("/chat", authMiddleware, async (c: any) => {
   const { message, sessionId, selectedModel } = await c.req.json();
-  const { tenantId } = getUser(c);
+  const { tenantId, id: userId } = getUser(c);
 
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    return c.json({
-      status: "error",
-      steps: [{ title: "API Key Required", subtitle: "GEMINI_API_KEY is missing in backend .env", systemTag: "CONFIG" }],
-      message: "GEMINI_API_KEY is not defined in backend .env file. Please add your GEMINI_API_KEY to enable AI capability."
-    }, 400);
-  }
+  const isValidUuid = (str: string) =>
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str);
 
-  const isValidUuid = (str: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str);
-
-  // Find or create session in DB
-  let session = (sessionId && isValidUuid(sessionId))
+  let session = sessionId && isValidUuid(sessionId)
     ? await prisma.chatSession.findFirst({ where: { id: sessionId, tenantId } })
     : null;
 
   if (!session) {
     session = await prisma.chatSession.create({
-      data: {
-        title: message.slice(0, 36) + (message.length > 36 ? "..." : ""),
-        tenantId
-      }
-    });
-  } else if (session.title === "New IT Task Session") {
-    const newTitle = message.slice(0, 36) + (message.length > 36 ? "..." : "");
-    session = await prisma.chatSession.update({
-      where: { id: session.id },
-      data: { title: newTitle }
+      data: { title: message.slice(0, 36) + (message.length > 36 ? "..." : ""), tenantId },
     });
   }
 
-  // Save user message to PostgreSQL DB
-  await prisma.chatMessage.create({
-    data: {
-      sessionId: session.id,
-      sender: "user",
-      text: message
-    }
-  });
+  await prisma.chatMessage.create({ data: { sessionId: session.id, sender: "user", text: message } });
 
-  // Fetch full message history for this active session from PostgreSQL DB
-  const dbMessages = await prisma.chatMessage.findMany({
-    where: { sessionId: session.id },
-    orderBy: { createdAt: "asc" },
-    take: 12
-  });
+  // System Prompt with Tool Schema Definitions
+  const toolsSummary = Object.values(TOOL_REGISTRY).map((t) => ({
+    name: t.name,
+    description: t.description,
+    parameters: t.parameters,
+  }));
 
-  const historyContext = dbMessages.length > 0
-    ? `Prior Conversation History in this active session:\n` + dbMessages.map((m: any) => `${m.sender === 'user' ? 'User' : 'Assistant'}: ${m.text}`).join('\n') + `\n\n`
-    : '';
+  const prompt = `You are the IT Assistant AI Copilot for OpenIT Suite.
+Your job is to classify the user request and map it to one of the registered app tools OR respond with general information.
+
+AVAILABLE REGISTERED TOOLS:
+${JSON.stringify(toolsSummary, null, 2)}
+
+USER REQUEST: "${message}"
+
+RULES:
+1. If the request matches a tool, select the "toolName" and extract parameters.
+2. If the request is a greeting or general question, set "toolName": null and write a helpful response in "generalResponse".
+3. Return strictly valid JSON:
+{
+  "toolName": string | null,
+  "parameters": Record<string, any>,
+  "generalResponse": string | null
+}`;
 
   try {
-    const aiSystemPrompt = `
-    You are an intelligent IT Management AI Copilot.
+    const raw = await callAI(prompt, selectedModel);
+    const parsed = extractJSON(raw);
+    const toolName = parsed.toolName;
+    const parameters = parsed.parameters || {};
 
-    Database Schema (PostgreSQL):
-    ${dbSchemaPrisma}
+    if (!toolName || !TOOL_REGISTRY[toolName]) {
+      const responseText = parsed.generalResponse || "Hello! I am your IT AI Agent. You can ask me to list inventory, create devices, assign assets to employees, create invitation codes, and more!";
+      const steps = [{ title: "Classifying Request", subtitle: "General Assistant Response", systemTag: "AI AGENT" }];
 
-    Current User Tenant ID: '${tenantId}'
-
-    ${historyContext}
-
-    User Prompt: "${message}"
-
-    TASK:
-    Analyze the user prompt and conversation history. Determine if the request matches one of the PREDEFINED administrative functions, requires a custom SQL database QUERY, or is a GENERAL response.
-
-    1. PREDEFINED FUNCTIONS (Use when user wants to execute specific administrative mutations or predefined workflows):
-       - "create_device": parameters { "type": string, "brand": string, "model": string, "serialNumber": string, "processor"?: string, "ram"?: string, "storage"?: string }
-       - "create_employee": parameters { "name": string, "email"?: string, "departmentName"?: string, "position"?: string }
-       - "link_device": parameters { "employeeName": string, "serialNumber": string }
-       - "get_device_history": parameters { "serialNumber": string }
-       - "get_employee_history": parameters { "employeeName": string }
-       - "generate_report": parameters { "reportType": string }
-       - "get_assigned_devices": parameters { "employeeName": string } (Use whenever user asks to view/see devices assigned to a person, e.g. "let me see the device of kristine", "show devices for John")
-
-    2. QUERY (Use whenever the user asks any question or query about data in the database that is NOT covered by a predefined function, e.g. "who are the employees", "how many desktops", "which devices are available", etc.):
-       - Generate a valid, safe, read-only PostgreSQL SELECT SQL statement in the "sql" field.
-       - IMPORTANT: PostgreSQL table names in Prisma are CASE-SENSITIVE and MUST be double-quoted: "Device", "Employee", "Deparment", "EmployeeDevices".
-       - IMPORTANT: "employeeId" and "deviceId" and "id" fields are UUIDs. Do NOT filter UUID fields with plain name strings (e.g. NEVER do "employeeId" = 'kristine').
-       - Example: SELECT d.* FROM "Device" d JOIN "EmployeeDevices" ed ON ed."deviceId" = d.id JOIN "Employee" e ON ed."employeeId" = e.id WHERE e.name ILIKE '%kristine%' AND d."tenantId" = '${tenantId}'::uuid
-       - IMPORTANT: MUST filter by tenantId e.g. WHERE "tenantId" = '${tenantId}'::uuid (or using appropriate table alias e.g. e."tenantId" = '${tenantId}'::uuid or d."tenantId" = '${tenantId}'::uuid).
-
-    3. GENERAL (Greetings or general questions):
-       - Provide a helpful response string in "generalResponse".
-
-    Output JSON ONLY format:
-    {
-      "type": "predefined" | "query" | "general",
-      "functionName": "create_employee" | "create_device" | "link_device" | "get_device_history" | "get_employee_history" | "generate_report" | "get_assigned_devices" | null,
-      "parameters": { ... } | null,
-      "sql": "SELECT ... " | null,
-      "generalResponse": "..." | null
-    }
-    `;
-
-function extractJSON(rawText: string): any {
-  let text = String(rawText || "").trim();
-  // Strip DeepSeek R1 reasoning tags <think>...</think>
-  text = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-
-  // Strip markdown code fences ```json ... ```
-  if (text.includes("```")) {
-    text = text.replace(/```(?:json)?\n?/g, "").replace(/```/g, "").trim();
-  }
-
-  // Extract JSON object if surrounded by extra commentary text
-  const jsonMatch = text.match(/\{[\s\S]*\}/);
-  if (jsonMatch) {
-    text = jsonMatch[0];
-  }
-
-  return JSON.parse(text);
-}
-
-    const rawResponse = await callAI(aiSystemPrompt, selectedModel);
-    const classification = extractJSON(rawResponse);
-
-    if (classification.type === "predefined" && classification.functionName) {
-      const tool = toolsRegistry[classification.functionName];
-      if (!tool) throw new Error(`Tool ${classification.functionName} not found`);
-
-      if (classification.functionName === "link_device") {
-        const empName = classification.parameters?.employeeName || classification.parameters?.employeeId || "";
-        const devSerial = classification.parameters?.serialNumber || classification.parameters?.deviceId || "";
-
-        const resolvedEmp = await prisma.employee.findFirst({
-          where: { OR: [{ id: empName.includes("-") ? empName : undefined }, { name: { contains: empName, mode: "insensitive" } }].filter(Boolean) as any, tenantId }
-        });
-        const resolvedDev = await prisma.device.findFirst({
-          where: { OR: [{ id: devSerial.includes("-") ? devSerial : undefined }, { serialNumber: { contains: devSerial, mode: "insensitive" } }].filter(Boolean) as any, tenantId }
-        });
-
-        if (resolvedEmp && resolvedDev) {
-          classification.parameters.employeeId = resolvedEmp.id;
-          classification.parameters.deviceId = resolvedDev.id;
-        }
-      }
-
-      const { result, steps } = await tool.execute(classification.parameters, tenantId);
-
-      let responseText = `Successfully completed your request.`;
-      if (classification.functionName === "create_device") {
-        responseText = `Registered new ${result.brand} ${result.model} (Serial: ${result.serialNumber}) in the IT inventory.`;
-      } else if (classification.functionName === "create_employee") {
-        responseText = `Created employee profile for ${result.name} (${result.position || 'Staff'}).`;
-      } else if (classification.functionName === "link_device") {
-        responseText = `Hardware asset successfully assigned and linked to employee.`;
-      } else if (classification.functionName === "get_device_history" || classification.functionName === "get_employee_history") {
-        responseText = `Retrieved assignment timeline and log entries.`;
-      } else if (classification.functionName === "generate_report") {
-        responseText = `Here is your IT Assets Report Summary. I've aggregated all hardware devices, registered personnel, and status allocations for your workspace.`;
-      } else if (classification.functionName === "get_assigned_devices") {
-        const count = Array.isArray(result?.assignedDevices) ? result.assignedDevices.length : 0;
-        const name = result?.employeeName || "the requested employee";
-        responseText = `Found ${count} hardware asset(s) currently assigned to ${name}.`;
-      }
-
-      const stepperTitle = `Completed ${steps.length} steps across backend services`;
-
-      // Save Assistant response to PostgreSQL DB
       await prisma.chatMessage.create({
         data: {
           sessionId: session.id,
           sender: "assistant",
           text: responseText,
-          intent: "predefined",
-          stepperTitle,
+          intent: "general",
+          stepperTitle: "Completed 1 step",
           stepsDetail: steps as any,
-          result: result as any
-        }
+        },
       });
 
       return c.json({
         status: "success",
         sessionId: session.id,
         sessionTitle: session.title,
-        intent: "predefined",
+        intent: "general",
         steps,
-        result,
-        response: responseText
+        response: responseText,
       });
     }
 
-    if (classification.type === "query") {
-      let cleanSql = (classification.sql || "").trim();
+    const tool = TOOL_REGISTRY[toolName];
 
-      if (!cleanSql) {
-        cleanSql = `SELECT id, name, position, email FROM "Employee" WHERE "tenantId" = '${tenantId}'::uuid`;
-      }
+    // Check if tool requires explicit confirmation
+    if (tool.requiresConfirmation) {
+      const confirmationText = tool.confirmationMessage
+        ? tool.confirmationMessage(parameters)
+        : `⚠️ **Action Requires Confirmation**: Operation "${toolName}" will modify database records.`;
 
-      // Auto-correct unquoted PostgreSQL table names for Prisma casing compatibility
-      cleanSql = cleanSql
-        .replace(/\bfrom\s+device\b/gi, 'FROM "Device"')
-        .replace(/\bjoin\s+device\b/gi, 'JOIN "Device"')
-        .replace(/\bfrom\s+employee\b/gi, 'FROM "Employee"')
-        .replace(/\bjoin\s+employee\b/gi, 'JOIN "Employee"')
-        .replace(/\bfrom\s+department\b/gi, 'FROM "Deparment"')
-        .replace(/\bjoin\s+department\b/gi, 'JOIN "Deparment"')
-        .replace(/\bfrom\s+employeedevices\b/gi, 'FROM "EmployeeDevices"')
-        .replace(/\bjoin\s+employeedevices\b/gi, 'JOIN "EmployeeDevices"');
-
-      // Auto-correct invalid non-UUID string comparisons on UUID fields
-      cleanSql = cleanSql.replace(/("?employeeId"?|"id"|"deviceId")\s*=\s*'([^']*)'/gi, (match, field, val) => {
-        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
-        if (!isUuid && val.length < 30) {
-          return `"id" IN (SELECT id FROM "Employee" WHERE name ILIKE '%${val}%')`;
-        }
-        return match;
-      });
-
-      // Auto-correct exact string equality on names to case-insensitive partial ILIKE
-      cleanSql = cleanSql.replace(/([a-zA-Z0-9_".]+name[a-zA-Z0-9_".]*)\s*=\s*'([^']*)'/gi, (match, col, val) => {
-        return `${col} ILIKE '%${val}%'`;
-      });
-
-      const forbiddenKeywords = ["insert", "update", "delete", "drop", "alter", "truncate", "grant", "create table"];
-      const isSelectOnly = cleanSql.toLowerCase().startsWith("select");
-      const hasForbidden = forbiddenKeywords.some(kw => cleanSql.toLowerCase().includes(kw));
-
-      if (!isSelectOnly || hasForbidden) {
-        throw new Error("Generated query rejected by safety filter: Query must be SELECT only.");
-      }
-
-      // Strip escaped backslashes from LLM JSON output (e.g. \"Device\" -> "Device")
-      cleanSql = cleanSql.replace(/\\/g, "");
-
-      let queryResult: any = [];
-      try {
-        queryResult = await prisma.$queryRawUnsafe(cleanSql);
-      } catch (sqlErr: any) {
-        console.warn("Raw SQL failed, falling back to safe Prisma query:", sqlErr?.message);
-        if (cleanSql.toLowerCase().includes("device")) {
-          queryResult = await prisma.device.findMany({
-            where: { tenantId },
-            take: 20
-          });
-        } else {
-          queryResult = await prisma.employee.findMany({
-            where: { tenantId },
-            take: 20
-          });
-        }
-      }
-
-      // Fallback: If SQL returned 0 records, try locating assigned devices or employee profile via Prisma
-      if (Array.isArray(queryResult) && queryResult.length === 0) {
-        try {
-          // Extract search keywords from message
-          const nameKeyword = message.replace(/(let|me|see|the|device|of|assigned|to|show|list|get|for|who|has)/gi, "").trim();
-          const fallbackRes = await toolsRegistry.get_assigned_devices.execute({ employeeName: nameKeyword || message }, tenantId);
-          if (fallbackRes.result?.assignedDevices && fallbackRes.result.assignedDevices.length > 0) {
-            queryResult = fallbackRes.result;
-          }
-        } catch {}
-      }
-
-      // Serialize any BigInt fields (e.g. COUNT(*)) into standard numbers for JSON serialization
-      queryResult = serializeBigInt(queryResult);
-
-      const count = Array.isArray(queryResult) ? queryResult.length : (queryResult?.assignedDevices?.length ?? 1);
-      const steps: StepDetail[] = [
-        { title: "Analyzing Natural Language Query", subtitle: "Inspected DB Schema via Gemini AI", systemTag: "AI ENGINE" },
-        { title: "Generating Safe PostgreSQL Query", subtitle: "Read-only SELECT query constructed", systemTag: "SQL BUILDER" },
-        { title: "Executing Database Command", subtitle: `Retrieved ${count} record(s)`, systemTag: "POSTGRESQL" }
-      ];
-
-      const responseText = queryResult?.assignedDevices
-        ? `Found ${queryResult.assignedDevices.length} hardware asset(s) currently assigned to ${queryResult.employeeName || 'specified employee'}.`
-        : `Retrieved ${count} matching record(s) from your database.`;
-
-      // Save Assistant response to PostgreSQL DB
-      await prisma.chatMessage.create({
+      const confirmMsg = await prisma.chatMessage.create({
         data: {
           sessionId: session.id,
           sender: "assistant",
-          text: responseText,
-          intent: "query",
-          stepperTitle: `Completed ${steps.length} steps across backend services`,
-          stepsDetail: steps as any,
-          result: queryResult as any
-        }
+          text: confirmationText,
+          intent: "confirmation_required",
+          requiresConfirmation: true,
+          confirmationStatus: "pending",
+          result: {
+            actionType: toolName,
+            description: confirmationText,
+            params: parameters,
+          } as any,
+        },
       });
 
       return c.json({
         status: "success",
         sessionId: session.id,
         sessionTitle: session.title,
-        intent: "query",
-        steps,
-        sql: cleanSql,
-        result: queryResult,
-        response: responseText
+        intent: "confirmation_required",
+        requiresConfirmation: true,
+        pendingActionPayload: {
+          actionType: toolName,
+          description: confirmationText,
+          params: parameters,
+        },
+        response: confirmationText,
       });
     }
 
-    const responseText = classification.generalResponse || "Hello! I am your IT AI Copilot. How can I assist with your device assets or staff directory today?";
-    const steps: StepDetail[] = [
-      { title: "Processing Query", subtitle: "Formulated response via Gemini AI", systemTag: "AI AGENT" }
+    // Execute Tool Deterministically
+    const { result, responseText, steps: toolSteps } = await tool.execute(parameters, tenantId, userId);
+
+    const steps = [
+      { title: "Classifying Intent", subtitle: `Matched action: ${toolName}`, systemTag: "AI ROUTER" },
+      ...toolSteps,
     ];
 
-    // Save Assistant response to PostgreSQL DB
     await prisma.chatMessage.create({
       data: {
         sessionId: session.id,
         sender: "assistant",
         text: responseText,
-        intent: "general",
-        stepperTitle: `Completed ${steps.length} steps across backend services`,
-        stepsDetail: steps as any
-      }
+        intent: "predefined",
+        stepperTitle: `Completed ${steps.length} steps across systems`,
+        stepsDetail: steps as any,
+        result: result as any,
+      },
     });
 
     return c.json({
       status: "success",
       sessionId: session.id,
       sessionTitle: session.title,
-      intent: "general",
+      intent: "predefined",
       steps,
-      response: responseText
+      result,
+      response: responseText,
     });
+  } catch (err: any) {
+    console.error("[AI Chat Error]:", err);
+    const errText = err.message || "Execution error";
+    return c.json({ status: "error", message: errText }, 500);
+  }
+});
 
-  } catch (error: any) {
-    console.error("AI Chat Handler Error Details:", error);
-    let cleanMessage = "An error occurred while processing your request with the AI engine. Please try again.";
-    const errStr = String(error?.message || "");
+// POST /confirm-action - Endpoint to execute confirmed pending action
+aiRoute.post("/confirm-action", authMiddleware, async (c: any) => {
+  const { sessionId, pendingAction } = await c.req.json();
+  const { tenantId, id: userId } = getUser(c);
 
-    if (errStr.includes("429") || errStr.includes("RESOURCE_EXHAUSTED") || errStr.includes("quota")) {
-      cleanMessage = "The AI Assistant is temporarily rate-limited. Please try again in a few seconds.";
-    } else if (errStr.includes("GEMINI_API_KEY is not defined")) {
-      cleanMessage = "GEMINI_API_KEY is missing in backend .env file.";
-    } else if (errStr.includes("fetch failed") || errStr.includes("ECONNREFUSED")) {
-      cleanMessage = "Could not connect to local Ollama server (http://localhost:11434). Please verify Ollama is running on your PC!";
-    } else if (errStr.includes("Ollama HTTP 404") || errStr.includes("model not found")) {
-      cleanMessage = "The selected local Ollama model was not found. Run 'ollama run <model>' in terminal to download it!";
-    } else if (error?.message) {
-      cleanMessage = error.message;
+  if (!pendingAction || !pendingAction.actionType || !TOOL_REGISTRY[pendingAction.actionType]) {
+    return c.json({ status: "error", message: "Invalid action payload" }, 400);
+  }
+
+  const tool = TOOL_REGISTRY[pendingAction.actionType];
+
+  try {
+    const { result, responseText, steps: toolSteps } = await tool.execute(pendingAction.params, tenantId, userId);
+
+    const steps = [
+      { title: "User Confirmed Action", subtitle: `Approved: ${pendingAction.actionType}`, systemTag: "AUTH CHECK" },
+      ...toolSteps,
+    ];
+
+    if (sessionId) {
+      await prisma.chatMessage.create({
+        data: {
+          sessionId,
+          sender: "assistant",
+          text: `✅ **Action Confirmed & Executed**:\n${responseText}`,
+          intent: "predefined",
+          stepperTitle: `Completed ${steps.length} steps`,
+          stepsDetail: steps as any,
+          result: result as any,
+        },
+      });
     }
 
     return c.json({
-      status: "error",
-      steps: [{ title: "AI Service Interrupted", subtitle: cleanMessage, systemTag: "AI GATEWAY" }],
-      message: cleanMessage
-    }, 500);
+      status: "success",
+      steps,
+      result,
+      response: responseText,
+    });
+  } catch (err: any) {
+    return c.json({ status: "error", message: err.message }, 500);
   }
 });
 
